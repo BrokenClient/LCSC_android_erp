@@ -323,16 +323,19 @@ class Q5PrinterManager(
             onCompleted?.invoke(null)
             return
         }
+        if (_state.value.isPrinting) {
+            return
+        }
+        _state.update { it.copy(isPrinting = true) }
         scope.launch(Dispatchers.IO) {
             val result = runCatching {
                 receiveBuffer = ByteArray(0)
                 awaitingPoliStatus = true
                 currentClient.send(HmT260LProtocol.queryStatus)
             }
-            if (onCompleted != null) {
-                withContext(Dispatchers.Main) {
-                    onCompleted(result.exceptionOrNull()?.message)
-                }
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(isPrinting = false) }
+                onCompleted?.invoke(result.exceptionOrNull()?.message)
             }
         }
     }
