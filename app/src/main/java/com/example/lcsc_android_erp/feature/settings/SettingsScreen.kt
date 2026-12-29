@@ -22,12 +22,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -42,26 +44,68 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.lcsc_android_erp.LcscApplication
 import com.example.lcsc_android_erp.R
+import com.example.lcsc_android_erp.core.datastore.UserPreferences
 import com.example.lcsc_android_erp.core.datastore.UserPreferencesRepository
+import com.example.lcsc_android_erp.core.printer.PrinterConnectionState
+import com.example.lcsc_android_erp.core.printer.formatSummary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 private const val GITHUB_URL = "https://github.com/BrokenClient/LCSC_android_erp"
 private const val GITEE_URL = "https://gitee.com/BrokenClient/LCSC_android_erp"
 
 @Composable
 fun SettingsRoute(
+    onOpenPrinterSettings: () -> Unit = {},
+    onOpenLcscLogin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val appContainer = (LocalContext.current.applicationContext as LcscApplication).appContainer
+    val context = LocalContext.current
+    val appContainer = (context.applicationContext as LcscApplication).appContainer
     val viewModel: SettingsViewModel = viewModel(
         factory = SettingsViewModel.factory(appContainer)
     )
     val uiState = viewModel.uiState.collectAsStateWithLifecycle()
+    val printerState by appContainer.q5PrinterManager.state.collectAsStateWithLifecycle()
+    val lcscSessionState by appContainer.lcscSessionManager.state.collectAsStateWithLifecycle()
+    val preferences by appContainer.userPreferencesRepository.preferences.collectAsStateWithLifecycle(
+        initialValue = UserPreferences()
+    )
+    val coroutineScope = rememberCoroutineScope()
+    val printerSubtitle = buildString {
+        append(
+            if (printerState.connectionState == PrinterConnectionState.CONNECTED) {
+                printerState.connectionSummary
+            } else {
+                context.getString(R.string.printer_status_idle)
+            }
+        )
+        append(" · ")
+        append(preferences.printSettings.formatSummary(context))
+    }
+    val lcscAccountSubtitle = when {
+        lcscSessionState.loginRequired -> context.getString(R.string.settings_lcsc_account_login_required)
+        lcscSessionState.isLoggedIn -> context.getString(
+            R.string.settings_lcsc_account_logged_in,
+            lcscSessionState.cookieCount
+        )
+        else -> context.getString(R.string.settings_lcsc_account_logged_out)
+    }
     SettingsScreen(
         modifier = modifier,
         uiState = uiState.value,
+        printerSummary = printerSubtitle,
+        lcscAccountSummary = lcscAccountSubtitle,
+        showPrinterTab = preferences.showPrinterTab,
+        onShowPrinterTabChange = { show ->
+            coroutineScope.launch {
+                appContainer.userPreferencesRepository.setShowPrinterTab(show)
+            }
+        },
+        onOpenPrinterSettings = onOpenPrinterSettings,
+        onOpenLcscLogin = onOpenLcscLogin,
         onLanguageSelected = viewModel::onLanguageSelected,
         onExportInventory = viewModel::exportInventory,
         onImportInventory = viewModel::importInventory,
@@ -72,6 +116,12 @@ fun SettingsRoute(
 @Composable
 fun SettingsScreen(
     uiState: SettingsUiState,
+    printerSummary: String = "",
+    lcscAccountSummary: String = "",
+    showPrinterTab: Boolean = false,
+    onShowPrinterTabChange: (Boolean) -> Unit = {},
+    onOpenPrinterSettings: () -> Unit = {},
+    onOpenLcscLogin: () -> Unit = {},
     onLanguageSelected: (String) -> Unit,
     onExportInventory: (android.net.Uri) -> Unit,
     onImportInventory: (android.net.Uri) -> Unit,
@@ -114,6 +164,27 @@ fun SettingsScreen(
 
             item {
                 Column {
+                    SettingsActionRow(
+                        title = stringResource(R.string.settings_lcsc_account),
+                        subtitle = lcscAccountSummary.ifBlank {
+                            stringResource(R.string.settings_lcsc_account_logged_out)
+                        },
+                        onClick = onOpenLcscLogin
+                    )
+                    HorizontalDivider()
+                    SettingsActionRow(
+                        title = stringResource(R.string.settings_printer),
+                        subtitle = printerSummary.ifBlank { stringResource(R.string.printer_status_idle) },
+                        onClick = onOpenPrinterSettings
+                    )
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_show_printer_tab),
+                        subtitle = stringResource(R.string.settings_show_printer_tab_summary),
+                        checked = showPrinterTab,
+                        onCheckedChange = onShowPrinterTabChange
+                    )
+                    HorizontalDivider()
                     SettingsActionRow(
                         title = uiState.content.languageTitle,
                         subtitle = when (uiState.selectedLanguageTag) {
@@ -270,6 +341,43 @@ private fun SettingsActionRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }
 

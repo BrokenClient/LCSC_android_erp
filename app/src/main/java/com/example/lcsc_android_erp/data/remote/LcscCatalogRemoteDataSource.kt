@@ -1,6 +1,7 @@
 package com.example.lcsc_android_erp.data.remote
 
 import android.util.Log
+import com.example.lcsc_android_erp.core.network.LcscSessionManager
 import java.util.Base64
 import java.io.IOException
 import okhttp3.OkHttpClient
@@ -11,7 +12,8 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 
 class LcscCatalogRemoteDataSource(
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val sessionManager: LcscSessionManager? = null,
 ) {
     private companion object {
         private const val TAG = "LcscCatalogRemote"
@@ -65,20 +67,44 @@ class LcscCatalogRemoteDataSource(
                 return null
             }
 
+            if (LcscSessionManager.isLoginWallUrl(result.finalUrl) ||
+                LcscSessionManager.looksLikeLoginWallHtml(result.html)
+            ) {
+                Log.w(TAG, "fetchNextData hit LCSC login wall: finalUrl=${result.finalUrl}")
+                sessionManager?.markLoginRequired()
+                return null
+            }
+
             if (result.statusCode == 203 && looksLikeVerificationPage(result.html)) {
                 val verificationCookie = buildVerificationCookie(result.html)
                 if (verificationCookie == null) {
                     Log.w(TAG, "fetchNextData verification cookie parse failed: url=$url")
+                    sessionManager?.markLoginRequired()
                     return null
                 }
 
-                result = fetchHtml(url, verificationCookie)
+                sessionManager?.saveSingleCookie(url, verificationCookie)
+                result = fetchHtml(
+                    url = url,
+                    cookie = if (sessionManager == null) verificationCookie else null
+                )
                 if (result == null) {
+                    return null
+                }
+                if (LcscSessionManager.isLoginWallUrl(result.finalUrl) ||
+                    LcscSessionManager.looksLikeLoginWallHtml(result.html)
+                ) {
+                    Log.w(TAG, "fetchNextData hit LCSC login wall after retry: finalUrl=${result.finalUrl}")
+                    sessionManager?.markLoginRequired()
                     return null
                 }
             }
 
-            parseNextData(url = url, statusCode = result.statusCode, html = result.html)
+            val parsed = parseNextData(url = url, statusCode = result.statusCode, html = result.html)
+            if (parsed != null) {
+                sessionManager?.clearLoginRequired()
+            }
+            parsed
         } catch (error: IOException) {
             Log.w(TAG, "fetchNextData network failed: url=$url", error)
             null
@@ -91,10 +117,7 @@ class LcscCatalogRemoteDataSource(
     private fun fetchHtml(url: String, cookie: String? = null): FetchHtmlResult? {
         val request = Request.Builder()
             .url(url)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-            )
+            .header("User-Agent", LcscSessionManager.DESKTOP_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             .header("Cache-Control", "no-cache")
@@ -109,6 +132,12 @@ class LcscCatalogRemoteDataSource(
 
         okHttpClient.newCall(request).execute().use { response ->
             val statusCode = response.code
+            val finalUrl = response.request.url.toString()
+            if (statusCode == 401 || statusCode == 403 || LcscSessionManager.isLoginWallUrl(finalUrl)) {
+                Log.w(TAG, "fetchHtml auth required: code=$statusCode, finalUrl=$finalUrl")
+                sessionManager?.markLoginRequired()
+                return null
+            }
             if (!response.isSuccessful) {
                 Log.w(TAG, "fetchHtml failed: code=$statusCode, url=$url")
                 return null
@@ -120,7 +149,7 @@ class LcscCatalogRemoteDataSource(
                 return null
             }
 
-            return FetchHtmlResult(statusCode = statusCode, html = html)
+            return FetchHtmlResult(statusCode = statusCode, html = html, finalUrl = finalUrl)
         }
     }
 
@@ -209,7 +238,8 @@ class LcscCatalogRemoteDataSource(
 
     private data class FetchHtmlResult(
         val statusCode: Int,
-        val html: String
+        val html: String,
+        val finalUrl: String
     )
 }
 

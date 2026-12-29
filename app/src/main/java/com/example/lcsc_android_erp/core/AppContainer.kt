@@ -8,6 +8,7 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import com.example.lcsc_android_erp.core.database.AppDatabase
 import com.example.lcsc_android_erp.core.datastore.UserPreferencesRepository
+import com.example.lcsc_android_erp.core.network.LcscSessionManager
 import com.example.lcsc_android_erp.core.printer.Q5PrinterManager
 import com.example.lcsc_android_erp.data.repository.ComponentEnrichmentManager
 import com.example.lcsc_android_erp.data.remote.LcscCatalogRemoteDataSource
@@ -41,15 +42,18 @@ class AppContainer(context: Context) {
         produceFile = { File(appContext.filesDir, "settings.preferences_pb") }
     )
 
+    val userPreferencesRepository = UserPreferencesRepository(preferencesDataStore)
+
+    val lcscSessionManager = LcscSessionManager(userPreferencesRepository)
+
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(lcscSessionManager.cookieJar)
         .addInterceptor(
             HttpLoggingInterceptor().apply {
                 level = HttpLoggingInterceptor.Level.BASIC
             }
         )
         .build()
-
-    val userPreferencesRepository = UserPreferencesRepository(preferencesDataStore)
 
     private val componentImageStore = ComponentImageStore(
         context = appContext,
@@ -59,7 +63,7 @@ class AppContainer(context: Context) {
     val componentEnrichmentManager = ComponentEnrichmentManager(
         componentDao = database.componentDao(),
         lcscCatalogRepository = LcscCatalogRepositoryImpl(
-            remoteDataSource = LcscCatalogRemoteDataSource(okHttpClient)
+            remoteDataSource = LcscCatalogRemoteDataSource(okHttpClient, lcscSessionManager)
         ),
         componentImageStore = componentImageStore,
         onComponentEnriched = { componentId ->
@@ -115,8 +119,11 @@ class AppContainer(context: Context) {
     )
 
     val lcscCatalogRepository: LcscCatalogRepository = LcscCatalogRepositoryImpl(
-        remoteDataSource = LcscCatalogRemoteDataSource(okHttpClient)
+        remoteDataSource = LcscCatalogRemoteDataSource(okHttpClient, lcscSessionManager)
     )
 
-    val q5PrinterManager = Q5PrinterManager(appContext)
+    val q5PrinterManager = Q5PrinterManager(
+        appContext = appContext,
+        userPreferencesRepository = userPreferencesRepository
+    )
 }
