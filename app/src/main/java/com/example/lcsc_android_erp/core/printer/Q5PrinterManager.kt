@@ -324,6 +324,7 @@ class Q5PrinterManager(
             return
         }
         if (_state.value.isPrinting) {
+            onCompleted?.invoke(appContext.getString(R.string.printer_print_in_progress))
             return
         }
         _state.update { it.copy(isPrinting = true) }
