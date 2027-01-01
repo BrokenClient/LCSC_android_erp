@@ -91,8 +91,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import com.example.lcsc_android_erp.LcscApplication
 import com.example.lcsc_android_erp.R
+import com.example.lcsc_android_erp.core.datastore.UserPreferences
+import com.example.lcsc_android_erp.core.network.LcscSessionState
+import com.example.lcsc_android_erp.core.printer.PrintSettings
 import com.example.lcsc_android_erp.core.printer.PrinterConnectionState
 import com.example.lcsc_android_erp.core.printer.Q5PrinterManager
+import com.example.lcsc_android_erp.core.printer.formatSummary
 import com.example.lcsc_android_erp.core.ui.LocationPickerDialog
 import com.example.lcsc_android_erp.core.ui.LocationPickerOption
 import com.example.lcsc_android_erp.core.ui.MaterialListCard
@@ -114,6 +118,8 @@ private const val MANUAL_INBOUND_DEFAULT_LOCATION_CODE = "A1"
 @Composable
 fun InboundRoute(
     onViewInventoryItem: (String, String) -> Unit = { _, _ -> },
+    onOpenPrinterSettings: () -> Unit = {},
+    onOpenLcscLogin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val appContainer = (LocalContext.current.applicationContext as LcscApplication).appContainer
@@ -121,10 +127,16 @@ fun InboundRoute(
         factory = InboundViewModel.factory(appContainer)
     )
     val uiState = viewModel.uiState.collectAsStateWithLifecycle()
+    val lcscSessionState by appContainer.lcscSessionManager.state.collectAsStateWithLifecycle()
+    val preferences by appContainer.userPreferencesRepository.preferences.collectAsStateWithLifecycle(
+        initialValue = UserPreferences()
+    )
     InboundScreen(
         modifier = modifier,
         uiState = uiState.value,
         q5PrinterManager = appContainer.q5PrinterManager,
+        printSettings = preferences.printSettings,
+        lcscSessionState = lcscSessionState,
         onQrScanned = viewModel::onQrScanned,
         onContinueScanning = viewModel::clearScanResult,
         onManualSearch = viewModel::searchManual,
@@ -141,6 +153,8 @@ fun InboundRoute(
             )
         },
         onViewInventoryItem = onViewInventoryItem,
+        onOpenPrinterSettings = onOpenPrinterSettings,
+        onOpenLcscLogin = onOpenLcscLogin,
     )
 }
 
@@ -148,6 +162,8 @@ fun InboundRoute(
 fun InboundScreen(
     uiState: InboundUiState,
     q5PrinterManager: Q5PrinterManager,
+    printSettings: PrintSettings = PrintSettings(),
+    lcscSessionState: LcscSessionState = LcscSessionState(),
     onQrScanned: (String) -> Unit,
     onContinueScanning: () -> Unit,
     onManualSearch: (String) -> Unit,
@@ -155,6 +171,8 @@ fun InboundScreen(
     onRefreshExistingStock: (String) -> Unit,
     onConfirmInbound: (ComponentDetail, Int, String, String, String?, (String?) -> Unit) -> Unit,
     onViewInventoryItem: (String, String) -> Unit,
+    onOpenPrinterSettings: () -> Unit = {},
+    onOpenLcscLogin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -422,6 +440,31 @@ fun InboundScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
+        if (lcscSessionState.loginRequired) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.lcsc_login_required_banner),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = onOpenLcscLogin) {
+                        Text(text = stringResource(R.string.lcsc_login_go_login))
+                    }
+                }
+            }
+        }
+
         if (inboundMode == InboundMode.Scan) {
             Box(
                 modifier = Modifier
@@ -533,7 +576,9 @@ fun InboundScreen(
                                     coroutineScope.launch {
                                         MaterialQrCodeExporter.createPreviewBitmap(
                                             context = context,
-                                            component = component
+                                            component = component,
+                                            labelWidthMm = printSettings.labelWidthMm,
+                                            labelHeightMm = printSettings.labelHeightMm
                                         ).onSuccess { bitmap ->
                                             qrPreviewBitmap = bitmap
                                         }.onFailure { error ->
@@ -750,6 +795,22 @@ fun InboundScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Text(
+                            text = printSettings.formatSummary(context),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = {
+                                qrPreviewComponent = null
+                                qrPreviewBitmap = null
+                                qrPreviewLoading = false
+                                onOpenPrinterSettings()
+                            },
+                            enabled = !qrPreviewSaving && !qrPreviewPrinting
+                        ) {
+                            Text(text = stringResource(R.string.printer_open_settings))
+                        }
                         if (qrPreviewPrinting || printerState.isPrinting) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -782,7 +843,7 @@ fun InboundScreen(
                         onClick = {
                             val bitmap = qrPreviewBitmap ?: return@TextButton
                             qrPreviewPrinting = true
-                            q5PrinterManager.printBitmap(bitmap) { errorMessage ->
+                            q5PrinterManager.printBitmap(bitmap, printSettings) { errorMessage ->
                                 qrPreviewPrinting = false
                                 Toast.makeText(
                                     context,

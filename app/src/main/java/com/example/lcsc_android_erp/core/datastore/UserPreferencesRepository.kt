@@ -2,8 +2,15 @@ package com.example.lcsc_android_erp.core.datastore
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.lcsc_android_erp.core.printer.PrintAlignment
+import com.example.lcsc_android_erp.core.printer.PrintDensityLevel
+import com.example.lcsc_android_erp.core.printer.PrintPaperType
+import com.example.lcsc_android_erp.core.printer.PrintSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -13,7 +20,11 @@ data class UserPreferences(
     val recentManualSearches: List<String> = emptyList(),
     val bomPartBindings: Map<String, String> = emptyMap(),
     val recentLocationColors: List<String> = emptyList(),
-    val printerType: String = UserPreferencesRepository.PRINTER_TYPE_AUTO
+    val printerType: String = UserPreferencesRepository.PRINTER_TYPE_AUTO,
+    val showPrinterTab: Boolean = false,
+    val lcscLoggedIn: Boolean = false,
+    val lcscLastLoginAt: Long = 0L,
+    val printSettings: PrintSettings = PrintSettings()
 )
 
 class UserPreferencesRepository(
@@ -30,8 +41,27 @@ class UserPreferencesRepository(
                 usePresetFallback = true
             ),
             printerType = preferences[PRINTER_TYPE]
-                ?.takeIf { it == PRINTER_TYPE_AUTO || it == PRINTER_TYPE_DELI_Q5 }
-                ?: PRINTER_TYPE_AUTO
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: PRINTER_TYPE_AUTO,
+            showPrinterTab = preferences[SHOW_PRINTER_TAB] ?: false,
+            lcscLoggedIn = preferences[LCSC_LOGGED_IN] ?: false,
+            lcscLastLoginAt = preferences[LCSC_LAST_LOGIN_AT] ?: 0L,
+            printSettings = PrintSettings(
+                labelWidthMm = preferences[PRINT_LABEL_WIDTH_MM] ?: PrintSettings.DEFAULT_LABEL_WIDTH_MM,
+                labelHeightMm = preferences[PRINT_LABEL_HEIGHT_MM] ?: PrintSettings.DEFAULT_LABEL_HEIGHT_MM,
+                density = preferences[PRINT_DENSITY]
+                    ?.let(PrintDensityLevel::fromHmT260LValue)
+                    ?: PrintDensityLevel.NORMAL,
+                paperType = preferences[PRINT_PAPER_TYPE]
+                    ?.let(PrintPaperType::fromHmT260LValue)
+                    ?: PrintPaperType.LABEL,
+                alignment = preferences[PRINT_ALIGNMENT]
+                    ?.let(PrintAlignment::fromProtocolValue)
+                    ?: PrintAlignment.CENTER,
+                copies = preferences[PRINT_COPIES] ?: PrintSettings.DEFAULT_COPIES,
+                useLzoCompression = preferences[PRINT_USE_LZO_COMPRESSION] ?: true
+            ).normalized()
         )
     }
 
@@ -85,12 +115,35 @@ class UserPreferencesRepository(
     }
 
     suspend fun setPrinterType(printerType: String) {
-        val normalizedType = when (printerType.trim().lowercase()) {
-            PRINTER_TYPE_DELI_Q5 -> PRINTER_TYPE_DELI_Q5
-            else -> PRINTER_TYPE_AUTO
-        }
+        val normalizedType = printerType.trim().lowercase().ifEmpty { PRINTER_TYPE_AUTO }
         dataStore.edit { preferences ->
             preferences[PRINTER_TYPE] = normalizedType
+        }
+    }
+
+    suspend fun setShowPrinterTab(show: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[SHOW_PRINTER_TAB] = show
+        }
+    }
+
+    suspend fun setLcscLoginState(loggedIn: Boolean, loginAt: Long) {
+        dataStore.edit { preferences ->
+            preferences[LCSC_LOGGED_IN] = loggedIn
+            preferences[LCSC_LAST_LOGIN_AT] = if (loggedIn) loginAt else 0L
+        }
+    }
+
+    suspend fun updatePrintSettings(settings: PrintSettings) {
+        val normalized = settings.normalized()
+        dataStore.edit { preferences ->
+            preferences[PRINT_LABEL_WIDTH_MM] = normalized.labelWidthMm
+            preferences[PRINT_LABEL_HEIGHT_MM] = normalized.labelHeightMm
+            preferences[PRINT_DENSITY] = normalized.density.hmT260LValue
+            preferences[PRINT_PAPER_TYPE] = normalized.paperType.hmT260LValue
+            preferences[PRINT_ALIGNMENT] = normalized.alignment.protocolValue
+            preferences[PRINT_COPIES] = normalized.copies
+            preferences[PRINT_USE_LZO_COMPRESSION] = normalized.useLzoCompression
         }
     }
 
@@ -186,9 +239,20 @@ class UserPreferencesRepository(
         val BOM_PART_BINDINGS = stringPreferencesKey("bom_part_bindings")
         val RECENT_LOCATION_COLORS = stringPreferencesKey("recent_location_colors")
         val PRINTER_TYPE = stringPreferencesKey("printer_type")
+        val SHOW_PRINTER_TAB = booleanPreferencesKey("show_printer_tab")
+        val LCSC_LOGGED_IN = booleanPreferencesKey("lcsc_logged_in")
+        val LCSC_LAST_LOGIN_AT = longPreferencesKey("lcsc_last_login_at")
+        val PRINT_LABEL_WIDTH_MM = intPreferencesKey("print_label_width_mm")
+        val PRINT_LABEL_HEIGHT_MM = intPreferencesKey("print_label_height_mm")
+        val PRINT_DENSITY = intPreferencesKey("print_density")
+        val PRINT_PAPER_TYPE = intPreferencesKey("print_paper_type")
+        val PRINT_ALIGNMENT = intPreferencesKey("print_alignment")
+        val PRINT_COPIES = intPreferencesKey("print_copies")
+        val PRINT_USE_LZO_COMPRESSION = booleanPreferencesKey("print_use_lzo_compression")
 
         const val PRINTER_TYPE_AUTO = "auto"
         const val PRINTER_TYPE_DELI_Q5 = "deli_q5"
+        const val PRINTER_TYPE_HPRT_HM_T260L = "hprt_hm_t260l"
 
         val PRESET_LOCATION_COLORS = listOf("#C8E6C9", "#B3E5FC", "#F8BBD0", "#D1C4E9", "#FFE0B2")
     }
